@@ -76,7 +76,7 @@ jobs:
           repository: jedi-knights/holocron
           path: broker-src
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: broker-src/broker/go.mod
           cache-dependency-path: broker-src/broker/go.sum
