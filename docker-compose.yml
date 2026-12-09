@@ -1,0 +1,63 @@
+# Brings up the whole system: a Holocron broker and this dashboard.
+#
+#   docker compose up --build        # then open http://localhost:3000
+#
+# The dashboard is built from this checkout. The broker is built from
+# its own repository, because neither project publishes an image yet —
+# override HOLOCRON_CONTEXT to build it from a sibling checkout instead:
+#
+#   HOLOCRON_CONTEXT=../holocron docker compose up --build
+#
+# The broker's compose file does the mirror of this: it builds the
+# broker from source and pulls the dashboard from this repository. Use
+# whichever repo you are actually editing; they are the same stack
+# viewed from either end.
+
+services:
+  broker:
+    build:
+      context: ${HOLOCRON_CONTEXT:-https://github.com/jedi-knights/holocron.git}
+      dockerfile: Dockerfile
+      target: holocrond
+    image: holocron/broker:dev
+    container_name: holocron-broker
+    ports:
+      # Wire protocol, so holocronctl and the examples on the host can
+      # reach the same broker the dashboard is reading.
+      - "9092:9092"
+      # Inspection API, so you can curl it directly and compare against
+      # what the dashboard renders.
+      - "9094:9094"
+    volumes:
+      - holocron-data:/var/lib/holocron
+    environment:
+      HOLOCRON_DATA_DIR: /var/lib/holocron
+      HOLOCRON_LISTEN: ":9092"
+      HOLOCRON_ADMIN_LISTEN: ":9094"
+      # The inspection API serves message payloads, so the broker
+      # refuses to expose it unauthenticated unless told to. This stack
+      # is for local development on a private network; do not copy this
+      # line into anything reachable from outside one.
+      HOLOCRON_ADMIN_ALLOW_ANONYMOUS: "true"
+
+  ui:
+    build:
+      context: .
+    image: holocron/ui:dev
+    container_name: holocron-ui
+    ports:
+      - "3000:3000"
+    environment:
+      # Container-to-container, so the port is the broker's own, not a
+      # published one. The dashboard reads this server-side only.
+      HOLOCRON_ADMIN_URL: http://broker:9094
+    # Deliberately a plain dependency and not service_healthy: the
+    # broker image is distroless and has no shell to run a healthcheck
+    # with, and the dashboard is built to survive an absent broker —
+    # it renders "Broker unreachable" and recovers on its next poll.
+    # Starting it first costs a few seconds of that banner, not a crash.
+    depends_on:
+      - broker
+
+volumes:
+  holocron-data:

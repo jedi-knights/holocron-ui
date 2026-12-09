@@ -4,6 +4,7 @@ A read-only, real-time dashboard for a running [Holocron](https://github.com/jed
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#docker">Docker</a> ·
   <a href="#configuration">Configuration</a> ·
   <a href="#what-it-shows">What it shows</a> ·
   <a href="#how-it-talks-to-the-broker">How it talks to the broker</a> ·
@@ -27,6 +28,41 @@ pnpm dev
 ```
 
 Open http://localhost:3000.
+
+## Docker
+
+`docker compose` brings up the whole system — a broker and this dashboard — in
+one command:
+
+```bash
+docker compose up --build
+```
+
+Then open <http://localhost:3000>. The broker's wire port is published on
+`:9092` and its inspection API on `:9094`, so `holocronctl` and the examples on
+your host talk to the same broker the dashboard is reading:
+
+```bash
+holocronctl topic create --addr 127.0.0.1:9092 --topic orders --partitions 3
+holocronctl produce --addr 127.0.0.1:9092 --topic orders --key k1 --value hello
+```
+
+Neither project publishes an image yet, so the broker is built from its own
+repository. To build it from a sibling checkout instead:
+
+```bash
+HOLOCRON_CONTEXT=../holocron docker compose up --build
+```
+
+The broker repository carries the mirror of this file: it builds the broker
+from source and pulls this dashboard from GitHub, with profiles for the schema
+registry and a 3-node cluster. Use whichever repo you are actually editing —
+they are the same stack seen from either end.
+
+This stack runs the inspection API with `--admin-allow-anonymous`, which serves
+message payloads to anyone who can reach the port. It is scoped to local
+development; do not carry that flag into anything reachable from outside a
+private network.
 
 ## Configuration
 
