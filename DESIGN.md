@@ -292,7 +292,10 @@ The signature component. Renders one named count or state value at a glance.
 - **Shell:** full-width header, 1px bottom border in `chip-slate`, `bg-slate-950/80` with `backdrop-blur`. The One Atmospheric Touch.
 - **Brand:** text wordmark, `holocron` in `ink-primary` + `-ui` in `signal-sky`. No logomark.
 - **Links:** nav-link role — ghost at rest (`ink-tertiary`), `ink-body` on hover, `bg-chip-slate` + `ink-primary` when active. The active check is prefix-matched.
-- **Live indicator:** right-aligned pair of a 2×2px `rounded-full` dot (`live-emerald` connected, `ink-null` reconnecting) and the word "live" / "reconnecting" in `ink-meta` micro.
+- **Live indicator:** right-aligned, three states driven by the broker's `/health.capabilities` — the Capability-Not-Version Rule applied to the transport itself:
+  - **`events` capability present + connected:** 2×2px `rounded-full` `live-emerald` dot + the word "live" in `ink-meta` micro.
+  - **`events` capability present + disconnected:** the same dot in `ink-null` + "reconnecting" in `ink-meta` micro. Transient by meaning: the stream is advertised and the UI is trying to reach it.
+  - **`events` capability absent:** no dot, text "polled only" in `ink-meta` micro, with a `title` attribute explaining that the broker does not advertise the events capability and views refresh via REST poll. This is the fix for the broker-model fact that `/api/v1/events` is not a route at all when the stream is unconfigured — a persistent "reconnecting" against a permanently-404 route would read as a transient blip and send the operator chasing a transport problem that does not exist.
 
 ### Signature pattern — the Message Browser
 

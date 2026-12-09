@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEventStreamStatus } from "@/hooks/useBroker";
+import { useEventStreamStatus, type EventStreamStatus } from "@/hooks/useBroker";
 
 export function Card({
   title,
@@ -139,7 +139,7 @@ export function ErrorNote({ error }: { error: string }) {
 
 export function Nav() {
   const pathname = usePathname();
-  const live = useEventStreamStatus();
+  const status = useEventStreamStatus();
   const links = [
     { href: "/", label: "Overview" },
     { href: "/topics", label: "Topics" },
@@ -171,16 +171,44 @@ export function Nav() {
             );
           })}
         </nav>
-        <div className="ml-auto flex items-center gap-2 text-xs text-slate-500">
-          <span
-            className={`h-2 w-2 rounded-full ${
-              live ? "bg-emerald-400" : "bg-slate-600"
-            }`}
-            aria-hidden
-          />
-          {live ? "live" : "reconnecting"}
-        </div>
+        <StreamIndicator status={status} />
       </div>
     </header>
+  );
+}
+
+/**
+ * The right-side event-stream indicator.
+ *
+ * Three states, driven by the broker's /health.capabilities:
+ *  - "unsupported": no dot, "polled only". The broker does not
+ *    advertise the events capability, so the dashboard reconciles via
+ *    REST poll alone. Says so instead of looping on "reconnecting"
+ *    against a route that does not exist.
+ *  - "live": emerald dot + "live". EventSource is open.
+ *  - "reconnecting": slate dot + "reconnecting". Stream advertised but
+ *    not currently connected, or still opening on first mount.
+ */
+function StreamIndicator({ status }: { status: EventStreamStatus }) {
+  if (status === "unsupported") {
+    return (
+      <div
+        className="ml-auto text-xs text-slate-500"
+        title="This broker does not advertise the events capability. Views refresh via REST poll."
+      >
+        polled only
+      </div>
+    );
+  }
+  return (
+    <div className="ml-auto flex items-center gap-2 text-xs text-slate-500">
+      <span
+        className={`h-2 w-2 rounded-full ${
+          status === "live" ? "bg-emerald-400" : "bg-slate-600"
+        }`}
+        aria-hidden
+      />
+      {status === "live" ? "live" : "reconnecting"}
+    </div>
   );
 }
