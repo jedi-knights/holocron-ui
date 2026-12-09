@@ -24,3 +24,21 @@ html {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif;
 }
+
+/*
+ * Motion in this dashboard only ever responds to broker state
+ * (nav-link hover, future state swaps). None of it is decorative,
+ * so collapsing every transition to effectively instant under a
+ * reduced-motion preference costs nothing — and respects the
+ * operator who set it.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
