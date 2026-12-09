@@ -77,3 +77,7 @@ pnpm typecheck  # tsc --noEmit
 Browse the dev server at `http://localhost:3100`, not `http://127.0.0.1:3100` — Next blocks cross-origin access to its own dev resources, so the `127.0.0.1` spelling serves un-hydrated HTML that silently never fetches anything.
 
 `src/lib/types.ts` mirrors the broker's `broker/internal/inspect/dto.go`. The broker's inspection surface is unstable before v1.0 — when a field moves, that file is the single place to follow it.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

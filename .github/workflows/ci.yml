@@ -35,6 +35,9 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
+      - name: Check LICENSE file
+        run: test -f LICENSE || (echo "::error::LICENSE file is missing" && exit 1)
+
       - name: Install
         run: pnpm install --frozen-lockfile
 
