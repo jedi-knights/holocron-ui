@@ -1,0 +1,303 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  # Also verify main itself. A PR is tested against the main it was
+  # branched from, so a branch that goes stale — or several merging in
+  # close succession — can land a combination no run ever covered.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One run per ref. A push that supersedes an in-flight run makes that
+# run's answer stale, and two runs of the broker smoke job on the same
+# runner would contend for the same ports.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # No version pin here: pnpm/action-setup reads packageManager from
+      # package.json, so the lockfile's pnpm and CI's pnpm cannot drift.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+  broker-smoke:
+    name: Broker smoke
+    runs-on: ubuntu-latest
+    # The dashboard is a proxy over the broker's inspection API, so its
+    # real contract is that API — not anything a unit test in this repo
+    # can see. This job runs the actual holocrond, seeds it over the
+    # wire, serves a production build of the UI against it, and asserts
+    # the whole path.
+    #
+    # It therefore depends on a sibling repository, and that is the
+    # point: if the broker renames a field or moves a route, this job is
+    # where holocron-ui finds out, rather than a user finding out. When
+    # it fails and `verify` passes, suspect the broker's API changed and
+    # check broker/internal/inspect/dto.go against src/lib/types.ts.
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Check out the broker
+        uses: actions/checkout@v6
+        with:
+          repository: jedi-knights/holocron
+          path: broker-src
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: broker-src/broker/go.mod
+          cache-dependency-path: broker-src/broker/go.sum
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Build holocrond and holocronctl
+        working-directory: broker-src
+        run: make build
+
+      - name: Start the broker
+        working-directory: broker-src
+        run: |
+          set -e
+          ./bin/holocrond --memory \
+            --listen 127.0.0.1:9092 \
+            --admin-listen 127.0.0.1:9094 \
+            --admin-allow-anonymous > /tmp/holocrond.log 2>&1 &
+          echo "HOLOCROND_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:9094/api/v1/health >/dev/null 2>&1; then
+              echo "inspection API up after ${i}00ms"
+              exit 0
+            fi
+            sleep 0.1
+          done
+          echo "::error::inspection API did not come up within 5 s"
+          cat /tmp/holocrond.log || true
+          exit 1
+
+      - name: Seed a topic and a record
+        working-directory: broker-src
+        run: |
+          set -e
+          ./bin/holocronctl topic create --addr 127.0.0.1:9092 --topic smoke --partitions 1
+          ./bin/holocronctl produce --addr 127.0.0.1:9092 --topic smoke --key k1 --value hello
+
+      - name: Install and build the dashboard
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Start the dashboard
+        env:
+          HOLOCRON_ADMIN_URL: http://127.0.0.1:9094
+        run: |
+          set -e
+          pnpm start -p 3100 > /tmp/ui.log 2>&1 &
+          echo "UI_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 100); do
+            if curl -fsS http://127.0.0.1:3100/api/broker/health >/dev/null 2>&1; then
+              echo "dashboard up after ${i}00ms"
+              exit 0
+            fi
+            sleep 0.1
+          done
+          echo "::error::dashboard did not come up within 10 s"
+          cat /tmp/ui.log || true
+          exit 1
+
+      - name: Assert the proxy reaches the broker
+        run: |
+          set -e
+          base=http://127.0.0.1:3100/api/broker
+
+          # Field names the UI actually reads. A rename upstream shows
+          # up here as a failure instead of as an empty table.
+          curl -fsS "$base/health"   | grep -q '"capabilities":\["topics"'
+          curl -fsS "$base/overview" | grep -q '"events_dropped":0'
+          curl -fsS "$base/topics"   | grep -q '"name":"smoke"'
+          curl -fsS "$base/topics/smoke" | grep -q '"partition_watermarks"'
+
+          # "hello" base64-encoded: payloads survive both hops. The UI
+          # decodes this client-side, so a change in encoding would
+          # otherwise only surface as mangled text in a browser.
+          curl -fsS "$base/topics/smoke/partitions/0/records?from=0&limit=5" \
+            | grep -q '"value_b64":"aGVsbG8="'
+
+          # Arrays, never null — a null breaks .map() in every view.
+          test "$(curl -fsS "$base/groups")"  = '[]'
+          test "$(curl -fsS "$base/clients")" != 'null'
+
+          echo "proxy ok"
+
+      - name: Assert the proxy allowlist holds
+        run: |
+          set -e
+          base=http://127.0.0.1:3100/api/broker
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+
+          # The proxy forwards a client-supplied path. Without the
+          # allowlist a caller reaches any path on the admin host. 404,
+          # not 502: the request never leaves this process.
+          #
+          # Only paths that actually reach the handler are asserted
+          # here. A literal or percent-encoded "topics/.." is
+          # normalised by curl and by Next before routing and comes back
+          # 308, so it would pin the redirect rather than the guard —
+          # "topics/..%2fadmin" is the reachable traversal shape, and
+          # src/lib/paths.test.ts covers the guard directly.
+          for path in \
+            "admin/shutdown" \
+            "nonsense" \
+            "topics/smoke/extra" \
+            "topics/smoke/partitions/x/records" \
+            "topics/..%2fadmin"
+          do
+            got=$(code "$base/$path")
+            test "$got" = 404 || {
+              echo "::error::$path returned $got, want 404 from the allowlist"
+              exit 1
+            }
+          done
+
+          # Read-only is structural here too: nothing in the inspection
+          # API mutates, and the route handler exports GET only.
+          for verb in POST PUT PATCH DELETE; do
+            got=$(code -X "$verb" "$base/topics")
+            test "$got" = 405 || {
+              echo "::error::$verb /api/broker/topics returned $got, want 405"
+              exit 1
+            }
+          done
+
+          echo "allowlist ok"
+
+      - name: Assert the event stream re-streams
+        run: |
+          set -e
+          # curl exits 28 on --max-time against a stream that never
+          # ends, which is the success case. A stream that closes early
+          # would exit 0 and is the regression being guarded.
+          set +e
+          out=$(curl -s -i -N --max-time 3 http://127.0.0.1:3100/api/events)
+          rc=$?
+          set -e
+          echo "$out"
+          test $rc -eq 28 || {
+            echo "::error::event stream closed early (curl exit $rc)"
+            exit 1
+          }
+          grep -qi '^content-type: text/event-stream' <<<"$out" || {
+            echo '::error::event stream is not served as text/event-stream'
+            exit 1
+          }
+          # A buffering proxy in front would defeat the whole point.
+          grep -qi '^x-accel-buffering: no' <<<"$out" || {
+            echo '::error::missing x-accel-buffering: no'
+            exit 1
+          }
+          # The broker is up, so the stream must NOT be the degraded one.
+          if grep -q 'upstream.down' <<<"$out"; then
+            echo '::error::stream reported upstream.down with a healthy broker'
+            exit 1
+          fi
+
+          echo "event stream ok"
+
+      - name: Assert the dashboard degrades when the broker dies
+        run: |
+          set -e
+          # SIGKILL, not SIGTERM. What is under test is the
+          # dashboard's behaviour against an unreachable broker, so the
+          # precondition has to be deterministic — holocrond's graceful
+          # shutdown keeps the inspection listener accepting for as long
+          # as it needs, which is a different test and which is exactly
+          # what made this step pass locally and fail in CI.
+          kill -9 "$HOLOCROND_PID" 2>/dev/null || true
+          for i in $(seq 1 100); do
+            curl -fsS http://127.0.0.1:9094/api/v1/health >/dev/null 2>&1 || break
+            sleep 0.1
+          done
+          # Fail here rather than let the assertions below run against a
+          # broker that is still up and report the wrong cause.
+          if curl -fsS http://127.0.0.1:9094/api/v1/health >/dev/null 2>&1; then
+            echo "::error::broker still serving 10 s after kill -9 (pid $HOLOCROND_PID); the assertions below would test nothing"
+            exit 1
+          fi
+
+          # 503 naming the address it could not reach, so an operator
+          # can tell "wrong HOLOCRON_ADMIN_URL" from "broker is down".
+          got=$(curl -s -o /tmp/down.json -w '%{http_code}' \
+            http://127.0.0.1:3100/api/broker/overview)
+          cat /tmp/down.json; echo
+          test "$got" = 503 || {
+            echo "::error::unreachable broker returned $got, want 503"
+            exit 1
+          }
+          grep -q 'cannot reach broker at http://127.0.0.1:9094' /tmp/down.json || {
+            echo '::error::503 body does not name the unreachable address'
+            exit 1
+          }
+
+          # The stream must still answer 200 — a non-200 makes
+          # EventSource give up permanently instead of retrying a
+          # restart — but say upstream.down, so the UI's live indicator
+          # reports the broker rather than the transport.
+          got=$(curl -s -o /tmp/down.sse -w '%{http_code}' \
+            --max-time 3 http://127.0.0.1:3100/api/events)
+          cat /tmp/down.sse; echo
+          test "$got" = 200 || {
+            echo "::error::degraded event stream returned $got, want 200 so EventSource retries"
+            exit 1
+          }
+          grep -q 'event: upstream.down' /tmp/down.sse || {
+            echo '::error::degraded stream did not emit upstream.down'
+            exit 1
+          }
+
+          echo "degraded path ok"
+
+      - name: Stop services
+        if: always()
+        run: |
+          for pid in "${UI_PID:-}" "${HOLOCROND_PID:-}"; do
+            if [ -n "$pid" ]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+          done
+          echo '--- holocrond log ---'; cat /tmp/holocrond.log || true
+          echo '--- dashboard log ---'; cat /tmp/ui.log || true
