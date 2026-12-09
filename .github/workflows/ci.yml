@@ -240,13 +240,23 @@ jobs:
       - name: Assert the dashboard degrades when the broker dies
         run: |
           set -e
-          kill "$HOLOCROND_PID" 2>/dev/null || true
-          wait "$HOLOCROND_PID" 2>/dev/null || true
-          for i in $(seq 1 50); do
+          # SIGKILL, not SIGTERM. What is under test is the
+          # dashboard's behaviour against an unreachable broker, so the
+          # precondition has to be deterministic — holocrond's graceful
+          # shutdown keeps the inspection listener accepting for as long
+          # as it needs, which is a different test and which is exactly
+          # what made this step pass locally and fail in CI.
+          kill -9 "$HOLOCROND_PID" 2>/dev/null || true
+          for i in $(seq 1 100); do
             curl -fsS http://127.0.0.1:9094/api/v1/health >/dev/null 2>&1 || break
             sleep 0.1
           done
-          unset HOLOCROND_PID
+          # Fail here rather than let the assertions below run against a
+          # broker that is still up and report the wrong cause.
+          if curl -fsS http://127.0.0.1:9094/api/v1/health >/dev/null 2>&1; then
+            echo "::error::broker still serving 10 s after kill -9 (pid $HOLOCROND_PID); the assertions below would test nothing"
+            exit 1
+          fi
 
           # 503 naming the address it could not reach, so an operator
           # can tell "wrong HOLOCRON_ADMIN_URL" from "broker is down".
