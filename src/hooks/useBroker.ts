@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { EventKind } from "@/lib/types";
+import type { EventKind, Health } from "@/lib/types";
 
 /**
  * Subscribes to the broker's event stream, shared by every consumer on
@@ -18,6 +18,70 @@ let connected = false;
 const listeners = new Set<Listener>();
 const connectionListeners = new Set<() => void>();
 
+/*
+ * Capability store, shared by every consumer on the page.
+ *
+ * The broker's /health reports which inspection features it serves. The
+ * "events" capability is the one this hook gates on: when it is absent,
+ * /api/v1/events is not a route at all and opening an EventSource would
+ * loop against a 404 forever, lighting the Nav indicator with a
+ * permanent "reconnecting" that reads as a transient blip but is
+ * actually permanent. The dashboard still reconciles against REST on a
+ * slow poll, so "no events" is a working mode — the UI just has to say
+ * so instead of lying about the transport.
+ *
+ * Polled slowly, not on an event: the capabilities set is a boot-time
+ * property of the broker, and the one event that could change it is
+ * the one we may not be subscribed to yet.
+ */
+const CAPABILITIES_POLL_MS = 30_000;
+let capabilities: ReadonlySet<string> | null = null;
+let capabilitiesTimer: number | null = null;
+let capabilitiesInFlight: AbortController | null = null;
+const capabilityListeners = new Set<() => void>();
+
+async function loadCapabilities(): Promise<void> {
+  capabilitiesInFlight?.abort();
+  const ctl = new AbortController();
+  capabilitiesInFlight = ctl;
+  try {
+    const res = await fetch("/api/broker/health", {
+      signal: ctl.signal,
+      cache: "no-store",
+    });
+    if (!res.ok || ctl.signal.aborted) return;
+    const body = (await res.json()) as Health;
+    const next = new Set(body.capabilities);
+    // Identity comparison on the serialized form so unchanged capability
+    // sets do not notify (and do not tear down a healthy EventSource).
+    const prev = capabilities;
+    if (
+      prev &&
+      prev.size === next.size &&
+      [...next].every((c) => prev.has(c))
+    ) {
+      return;
+    }
+    capabilities = next;
+    capabilityListeners.forEach((notify) => notify());
+    syncSource();
+  } catch {
+    // Ignore: the next poll tick retries. Leaving `capabilities` as it
+    // was keeps the UI on its last-known truth rather than flapping to
+    // "unsupported" on a transient fetch error.
+  }
+}
+
+function ensureCapabilities() {
+  if (typeof window === "undefined") return;
+  if (capabilitiesTimer !== null) return;
+  void loadCapabilities();
+  capabilitiesTimer = window.setInterval(
+    () => void loadCapabilities(),
+    CAPABILITIES_POLL_MS,
+  );
+}
+
 const KINDS: EventKind[] = [
   "topic.created",
   "topic.updated",
@@ -33,32 +97,69 @@ function setConnected(next: boolean) {
   connectionListeners.forEach((notify) => notify());
 }
 
-function ensureSource() {
-  if (source || typeof window === "undefined") return;
-  source = new EventSource("/api/events");
-  source.onopen = () => setConnected(true);
-  source.onerror = () => setConnected(false);
-  // The proxy answers 200 even when the broker's own stream is down, so
-  // that EventSource keeps retrying. It says so with this event —
-  // without it the indicator would read "live" off a connection that
-  // carries nothing.
-  source.addEventListener("upstream.down", () => setConnected(false));
-  for (const kind of KINDS) {
-    source.addEventListener(kind, () => {
-      listeners.forEach((l) => l(kind));
-    });
+/**
+ * Open or close the EventSource to match the current capability state.
+ *
+ * Called from both the capability refresh (so a broker that drops the
+ * "events" capability tears down a running stream) and from the live
+ * subscriber hook (so the first subscriber on a page that mounts
+ * before capabilities resolve catches up once they do).
+ */
+function syncSource() {
+  if (typeof window === "undefined") return;
+  const hasEvents = capabilities !== null && capabilities.has("events");
+  if (hasEvents && !source) {
+    source = new EventSource("/api/events");
+    source.onopen = () => setConnected(true);
+    source.onerror = () => setConnected(false);
+    // The proxy answers 200 even when the broker's own stream is down, so
+    // that EventSource keeps retrying. It says so with this event —
+    // without it the indicator would read "live" off a connection that
+    // carries nothing.
+    source.addEventListener("upstream.down", () => setConnected(false));
+    for (const kind of KINDS) {
+      source.addEventListener(kind, () => {
+        listeners.forEach((l) => l(kind));
+      });
+    }
+  } else if (!hasEvents && source) {
+    source.close();
+    source = null;
+    setConnected(false);
   }
 }
 
+function ensureSource() {
+  ensureCapabilities();
+  syncSource();
+}
+
 /**
- * True while the event stream is connected.
+ * Current state of the broker's event stream, with capability gating.
  *
- * The EventSource is an external store, so it is read as one — that
- * keeps the "already open by the time this hook mounts" case from
- * needing a setState inside an effect.
+ *  - `unsupported`: the broker does not advertise the `events`
+ *    capability on /health, so there is no stream to open. Views still
+ *    reconcile against the slow REST poll — the dashboard is correct,
+ *    just not pushed.
+ *  - `live`: EventSource is open and has not reported an error.
+ *  - `reconnecting`: stream is advertised but not currently connected,
+ *    or has not yet opened on first mount.
  */
-export function useEventStreamStatus(): boolean {
-  return useSyncExternalStore(
+export type EventStreamStatus = "unsupported" | "live" | "reconnecting";
+
+export function useEventStreamStatus(): EventStreamStatus {
+  const caps = useSyncExternalStore(
+    (notify) => {
+      ensureCapabilities();
+      capabilityListeners.add(notify);
+      return () => {
+        capabilityListeners.delete(notify);
+      };
+    },
+    () => capabilities,
+    () => null,
+  );
+  const live = useSyncExternalStore(
     (notify) => {
       ensureSource();
       connectionListeners.add(notify);
@@ -69,6 +170,12 @@ export function useEventStreamStatus(): boolean {
     () => connected,
     () => false,
   );
+  // Caps not yet loaded: hold on "reconnecting" rather than flashing
+  // "unsupported" — the capability may well be present and the fetch
+  // is in flight.
+  if (caps === null) return "reconnecting";
+  if (!caps.has("events")) return "unsupported";
+  return live ? "live" : "reconnecting";
 }
 
 export interface LiveResult<T> {
