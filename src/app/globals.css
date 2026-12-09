@@ -1,26 +1,26 @@
 @import "tailwindcss";
 
+/*
+ * The dashboard is dark-only: it is read next to terminals and Grafana,
+ * and a light variant would need a second palette for no benefit.
+ * `color-scheme` tells the browser so form controls and scrollbars
+ * match.
+ *
+ * Deliberately no `body { background: ... }` rule here. An unlayered
+ * declaration like that outranks every Tailwind utility, so the
+ * `bg-slate-950` on <body> would be silently ignored — which is exactly
+ * what the create-next-app default did.
+ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+html {
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
 }

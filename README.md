@@ -1,36 +1,79 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# holocron-ui
 
-## Getting Started
+A read-only, real-time dashboard for a running [Holocron](https://github.com/jedi-knights/holocron) broker. It shows topics and their partitions, the messages in any partition, the connections producing and consuming, and consumer-group membership and lag — all updating live.
 
-First, run the development server:
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#what-it-shows">What it shows</a> ·
+  <a href="#how-it-talks-to-the-broker">How it talks to the broker</a> ·
+  <a href="#development">Development</a>
+</p>
+
+## Quick start
+
+Start a broker with its inspection listener enabled:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+holocrond --data-dir /tmp/holocron --admin-listen 127.0.0.1:9094 --admin-allow-anonymous
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then run the dashboard:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+cp .env.example .env.local
+pnpm install
+pnpm dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Open http://localhost:3000.
 
-## Learn More
+## Configuration
 
-To learn more about Next.js, take a look at the following resources:
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOLOCRON_ADMIN_URL` | `http://127.0.0.1:9094` | Base URL of the broker's admin/inspection listener. |
+| `HOLOCRON_ADMIN_TOKEN` | *(empty)* | Bearer token for that listener. Leave empty when the broker runs with `--admin-allow-anonymous`. |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Both are **server-only**. Neither is prefixed `NEXT_PUBLIC_`, so the token never reaches the browser bundle.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## What it shows
 
-## Deploy on Vercel
+| View | Source |
+|---|---|
+| **Overview** — topic and partition counts, open connections, leader, wire version, capabilities, and dropped-event count | `/health`, `/overview` |
+| **Topics** — partition count, retention, segment size, account, compaction | `/topics` |
+| **Topic detail** — per-partition high watermarks, plus a message browser that decodes keys, values, and headers (falling back to hex for non-UTF-8 payloads) and follows the tail | `/topics/{topic}`, `/topics/{topic}/partitions/{p}/records` |
+| **Clients** — one row per wire connection, with its broker-derived role and produce/fetch/commit counters | `/clients` |
+| **Groups** — generation, members and their partition assignments, committed offsets, and lag | `/groups`, `/groups/{group}`, `/lag` |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Two things worth knowing about how the broker models the world, because the UI cannot paper over them:
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **There is no first-class producer.** The broker tracks *connections*, not roles. `/clients` returns a `role` of `producer`, `consumer`, `mixed`, or `idle`, derived by the broker from that connection's produce and fetch counters — nothing more. The dashboard renders that classification rather than inventing its own, and shows the counters next to it so you can see what it was based on. Client IDs are self-asserted and unverified; treat them as labels, not identity.
+- **Views degrade by capability, not by version.** `/health` returns a `capabilities` array, and a broker gains or loses entries in it depending on how it was started. An embedded broker with no wire listener serves no `/clients`, so that page says so rather than showing an empty table.
+
+## How it talks to the broker
+
+The browser never talks to the broker directly. Every request goes to a Next.js route handler (`/api/broker/...`, `/api/events`) which forwards it server-side.
+
+This is deliberate, for three reasons:
+
+1. The broker's own `--admin-cors-origin` documentation says production dashboards should proxy server-side instead, and it rejects `*` as an origin.
+2. Proxying keeps `HOLOCRON_ADMIN_TOKEN` on the server. A browser-side fetch would need the credential in the bundle.
+3. The proxy carries a path allowlist, so a crafted URL cannot reach an inspection route the dashboard does not use.
+
+**Live updates are events plus a poll, not events alone.** The broker's SSE stream is lossy by design — it drops events rather than block on a slow subscriber, and reports how many via `events_dropped` on `/overview`. So an event is treated as an invalidation hint that triggers a REST refetch, and every view also refetches on a slow interval. Events make the UI fast; the poll makes it eventually correct. One `EventSource` is shared by the whole tab, because each subscriber costs the broker a slot.
+
+## Development
+
+```bash
+pnpm dev        # dev server
+pnpm build      # production build
+pnpm test       # vitest (pure logic: payload decoding, formatting, the proxy allowlist)
+pnpm lint       # eslint
+pnpm typecheck  # tsc --noEmit
+```
+
+Browse the dev server at `http://localhost:3100`, not `http://127.0.0.1:3100` — Next blocks cross-origin access to its own dev resources, so the `127.0.0.1` spelling serves un-hydrated HTML that silently never fetches anything.
+
+`src/lib/types.ts` mirrors the broker's `broker/internal/inspect/dto.go`. The broker's inspection surface is unstable before v1.0 — when a field moves, that file is the single place to follow it.
