@@ -3,6 +3,7 @@
 A read-only, real-time dashboard for a running [Holocron](https://github.com/jedi-knights/holocron) broker. It shows topics and their partitions, the messages in any partition, the connections producing and consuming, and consumer-group membership and lag — all updating live.
 
 <p align="center">
+  <a href="#screenshots">Screenshots</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#docker">Docker</a> ·
   <a href="#configuration">Configuration</a> ·
@@ -10,6 +11,20 @@ A read-only, real-time dashboard for a running [Holocron](https://github.com/jed
   <a href="#how-it-talks-to-the-broker">How it talks to the broker</a> ·
   <a href="#development">Development</a>
 </p>
+
+## Screenshots
+
+**Overview** — topic and partition counts, open connections, dropped-event counter, the broker's own status and advertised capabilities. The emerald "live" pill in the top-right confirms the SSE stream is connected; it would read "polled only" instead if the broker didn't advertise the `events` capability.
+
+![Overview page: stat tiles for topics, partitions, connections, events dropped; Broker card with status, leader, wire version, listener, event subscribers, and capability chips](docs/screenshots/overview.png)
+
+**Topic detail** — per-partition high watermarks and a tail-following message browser that decodes keys and values from base64, falls back to hex for non-UTF-8 payloads, and offers paging back into the log. The caption `offsets N–M of H` always states exactly which window you're reading against the current high watermark.
+
+![Topic detail page for __holocron_schemas: four stat tiles, a partitions table showing partition 0 at high watermark 63, and the Messages — partition 0 table with offset, timestamp, key, value, size, and headers columns](docs/screenshots/topic-detail.png)
+
+**Record detail** — click any row to expand a drill-down panel directly below it. Values parse as JSON and recursively unwrap nested JSON strings (the Schema Registry's canonical shape, where the record value is `{"schema": "{\"type\":\"record\",…}"}`, becomes a readable tree with no surviving `\"` escapes). Non-JSON stays raw, binary payloads keep their amber `hex` marker, and tombstones state what they are.
+
+![Record detail panel below the clicked row: meta grid with offset, timestamp, key, size; VALUE header with a "parsed as JSON" hint; the raw record pretty-printed with 2-space indent and the nested schema field unwrapped into a proper object](docs/screenshots/record-detail.png)
 
 ## Quick start
 
