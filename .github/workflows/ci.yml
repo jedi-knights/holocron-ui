@@ -28,7 +28,7 @@ jobs:
 
       # No version pin here: pnpm/action-setup reads packageManager from
       # package.json, so the lockfile's pnpm and CI's pnpm cannot drift.
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v7
         with:
@@ -81,7 +81,7 @@ jobs:
           go-version-file: broker-src/broker/go.mod
           cache-dependency-path: broker-src/broker/go.sum
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v7
         with:
