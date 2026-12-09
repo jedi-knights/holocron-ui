@@ -24,7 +24,7 @@ jobs:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # No version pin here: pnpm/action-setup reads packageManager from
       # package.json, so the lockfile's pnpm and CI's pnpm cannot drift.
@@ -68,10 +68,10 @@ jobs:
     # it fails and `verify` passes, suspect the broker's API changed and
     # check broker/internal/inspect/dto.go against src/lib/types.ts.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Check out the broker
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: jedi-knights/holocron
           path: broker-src
