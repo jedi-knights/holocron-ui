@@ -1,0 +1,45 @@
+# Multi-stage build for the holocron-ui dashboard.
+#
+# The runtime stage carries Next's standalone output (see
+# `output: "standalone"` in next.config.ts) rather than a full
+# node_modules install: ~40 MB of server plus the modules it actually
+# reaches, instead of the whole dependency tree.
+
+FROM node:22-alpine AS deps
+WORKDIR /app
+# corepack reads packageManager from package.json, so the image's pnpm
+# and the lockfile's pnpm cannot disagree.
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+COPY package.json pnpm-lock.yaml ./
+RUN corepack enable && pnpm install --frozen-lockfile
+
+FROM node:22-alpine AS build
+WORKDIR /app
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN corepack enable && pnpm build
+
+FROM node:22-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+
+# server.js binds the loopback interface unless HOSTNAME says otherwise,
+# which inside a container means nothing outside it can connect.
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
+
+# Standalone output does not include the static assets or public/ —
+# Next expects them copied alongside, and without them every page
+# renders unstyled.
+COPY --from=build /app/.next/standalone ./
+COPY --from=build /app/.next/static ./.next/static
+COPY --from=build /app/public ./public
+
+# node:alpine ships an unprivileged `node` user; nothing here needs root.
+USER node
+
+EXPOSE 3000
+CMD ["node", "server.js"]

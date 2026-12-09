@@ -1,0 +1,13 @@
+# Keep the build context to source. node_modules in particular is both
+# huge and platform-specific — the image installs its own.
+node_modules
+.next
+.git
+.github
+.env*
+!.env.example
+npm-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.DS_Store
+README.md
