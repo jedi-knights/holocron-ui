@@ -1,4 +1,5 @@
 import "server-only";
+import { getAdminToken } from "./oidc";
 
 /**
  * Server-side access to one broker's inspection API.
@@ -18,11 +19,19 @@ function baseUrl(): string {
 }
 
 /**
- * Bearer credential for the inspection API, when the broker was started
- * with an auth verifier or API keys. Absent is valid: a broker run with
- * --admin-allow-anonymous expects no Authorization header.
+ * Bearer credential for the inspection API. Resolution order (first
+ * non-empty wins):
+ *   1. OIDC client_credentials via HOLOCRON_OAUTH_TOKEN_URL + friends
+ *      (see lib/oidc.ts). Short-lived tokens, auto-refreshed.
+ *   2. HOLOCRON_ADMIN_TOKEN — static bearer for the legacy / local-dev
+ *      path and for brokers running without an issuer (a real token
+ *      minted out-of-band).
+ *   3. Nothing — a broker started with --admin-allow-anonymous
+ *      expects no Authorization header.
  */
-function token(): string | undefined {
+async function token(signal?: AbortSignal): Promise<string | undefined> {
+  const oidc = await getAdminToken(signal);
+  if (oidc) return oidc;
   const t = process.env.HOLOCRON_ADMIN_TOKEN;
   return t && t.length > 0 ? t : undefined;
 }
@@ -48,7 +57,7 @@ export async function brokerGet<T>(
 ): Promise<T> {
   const qs = search && [...search].length > 0 ? `?${search}` : "";
   const url = `${baseUrl()}/api/v1/${path}${qs}`;
-  const auth = token();
+  const auth = await token(signal);
 
   let res: Response;
   try {
@@ -82,7 +91,7 @@ export async function brokerGet<T>(
 export async function brokerEventStream(
   signal?: AbortSignal,
 ): Promise<Response> {
-  const auth = token();
+  const auth = await token(signal);
   return fetch(`${baseUrl()}/api/v1/events`, {
     headers: {
       Accept: "text/event-stream",
