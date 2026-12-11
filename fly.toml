@@ -1,0 +1,42 @@
+# Fly.io config for holocron-ui. Deploy: fly deploy
+#
+# Phase 1 posture: private app (no public IP, no [http_service]).
+# The UI reads the broker's admin API over 6PN at
+# http://jk-holocron.internal:9094 and renders topics, consumers,
+# lag, and connected clients. Access pattern for operators:
+#
+#   fly proxy 3000:3000 -a jk-holocron-ui
+#   open http://localhost:3000
+#
+# Going public later means adding [http_service] with force_https and
+# a public authentication story — today the broker's admin listener
+# runs with --admin-allow-anonymous, so making the UI publicly
+# routable would hand every passer-by a read view of every topic.
+
+app            = "jk-holocron-ui"
+primary_region = "iad"
+kill_signal    = "SIGTERM"
+kill_timeout   = "30s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # Bind IPv6 so the Next.js server is reachable over 6PN and
+  # fly proxy. "::" (unbracketed) matches Node's net.listen() shape;
+  # the broker takes "[::]" because it builds host:port strings with
+  # concatenation, which Node does not.
+  HOSTNAME                 = "::"
+  PORT                     = "3000"
+
+  # jk-holocron publishes its inspection API on 6PN at :9094.
+  # HOLOCRON_ADMIN_TOKEN is deliberately unset — the broker runs
+  # --admin-allow-anonymous and the 6PN boundary is the auth
+  # boundary. When the broker grows a token-gated admin path, set
+  # the token here as a Fly secret and the UI will send it on
+  # every request (server-side only; never shipped to the browser).
+  HOLOCRON_ADMIN_URL       = "http://jk-holocron.internal:9094"
+
+[[vm]]
+  size   = "shared-cpu-1x"
+  memory = "512mb"
