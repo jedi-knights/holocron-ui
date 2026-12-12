@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse, connection } from "next/server";
 import {
   buildAuthorizationUrl,
+  pkceCodeChallenge,
+  pkceCodeVerifier,
   randomToken,
   readUserOAuthConfig,
 } from "@/lib/user-oauth";
@@ -32,15 +34,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const cfg = readUserOAuthConfig();
   const state = randomToken();
   const nonce = randomToken();
+  const codeVerifier = pkceCodeVerifier();
+  const codeChallenge = pkceCodeChallenge(codeVerifier);
   const returnTo = safeReturnTo(req.nextUrl.searchParams.get("returnTo"));
 
-  // Cookie payload is just "state|nonce|returnTo" — HttpOnly so the
-  // browser does not expose it to JS, Secure so it never crosses an
-  // HTTP boundary, SameSite=Lax so the top-level redirect from
-  // auth-server carries it back. Short Max-Age bounds replay.
-  const value = [state, nonce, encodeURIComponent(returnTo)].join("|");
+  // Cookie payload is "state|nonce|returnTo|codeVerifier" — HttpOnly
+  // so the browser does not expose it to JS, Secure so it never
+  // crosses an HTTP boundary, SameSite=Lax so the top-level redirect
+  // from auth-server carries it back. Short Max-Age bounds replay.
+  // The code_verifier must come back to the callback as-is for the
+  // issuer to verify SHA-256(verifier) == challenge; keeping it in
+  // the cookie rather than a server-side store keeps the UI stateless.
+  const value = [
+    state,
+    nonce,
+    encodeURIComponent(returnTo),
+    codeVerifier,
+  ].join("|");
 
-  const url = buildAuthorizationUrl(cfg, state, nonce);
+  const url = buildAuthorizationUrl(cfg, state, nonce, codeChallenge);
   const res = NextResponse.redirect(url);
   res.cookies.set({
     name: STATE_COOKIE,

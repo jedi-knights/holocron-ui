@@ -48,13 +48,39 @@ export function randomToken(byteLength = 32): string {
   return crypto.randomBytes(byteLength).toString("hex");
 }
 
+/** Generates an RFC 7636 §4.1 PKCE code_verifier: 43–128 chars of
+ *  [A-Z a-z 0-9 - . _ ~]. 32 random bytes base64url-encoded yields
+ *  43 chars, which is the spec minimum and plenty of entropy. */
+export function pkceCodeVerifier(): string {
+  return crypto
+    .randomBytes(32)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+/** Computes the RFC 7636 §4.2 PKCE code_challenge for method S256:
+ *  base64url(SHA-256(verifier)). */
+export function pkceCodeChallenge(verifier: string): string {
+  return crypto
+    .createHash("sha256")
+    .update(verifier)
+    .digest("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
 /** Builds the authorize-endpoint URL the browser should be redirected
- *  to. Caller stores `state` + `nonce` in a short-lived cookie and
- *  verifies them on the callback. */
+ *  to. Caller stores `state`, `nonce`, and `codeVerifier` in a
+ *  short-lived cookie; `codeChallenge` is sent on the wire and
+ *  verified by the issuer against the verifier at token exchange. */
 export function buildAuthorizationUrl(
   cfg: UserOAuthConfig,
   state: string,
   nonce: string,
+  codeChallenge: string,
 ): string {
   const u = new URL(cfg.authorizationUrl);
   u.searchParams.set("response_type", "code");
@@ -63,6 +89,10 @@ export function buildAuthorizationUrl(
   if (cfg.scope) u.searchParams.set("scope", cfg.scope);
   u.searchParams.set("state", state);
   u.searchParams.set("nonce", nonce);
+  // RFC 7636 PKCE — jk-auth-server enforces S256 mandatory
+  // (ADR-0001 in identity-platform-go); omitting these is a 400.
+  u.searchParams.set("code_challenge", codeChallenge);
+  u.searchParams.set("code_challenge_method", "S256");
   return u.toString();
 }
 
@@ -86,10 +116,14 @@ type OAuthErrorResponse = {
 };
 
 /** Exchanges the authorization code for an access token. Server-side
- *  only — the client_secret must never travel to the browser. */
+ *  only — the client_secret must never travel to the browser. The
+ *  caller supplies the `codeVerifier` saved alongside state/nonce on
+ *  /auth/login; the issuer verifies SHA-256(verifier) matches the
+ *  challenge sent at authorize time. */
 export async function exchangeCode(
   cfg: UserOAuthConfig,
   code: string,
+  codeVerifier: string,
   signal?: AbortSignal,
 ): Promise<ExchangeResult> {
   const form = new URLSearchParams();
@@ -98,6 +132,7 @@ export async function exchangeCode(
   form.set("redirect_uri", cfg.redirectUri);
   form.set("client_id", cfg.clientId);
   form.set("client_secret", cfg.clientSecret);
+  form.set("code_verifier", codeVerifier);
 
   const res = await fetch(cfg.tokenUrl, {
     method: "POST",

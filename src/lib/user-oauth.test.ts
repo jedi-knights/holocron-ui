@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import crypto from "node:crypto";
 import {
   buildAuthorizationUrl,
   exchangeCode,
+  pkceCodeChallenge,
+  pkceCodeVerifier,
   randomToken,
   readUserOAuthConfig,
 } from "./user-oauth";
@@ -52,9 +55,11 @@ describe("user-oauth", () => {
   });
 
   describe("buildAuthorizationUrl", () => {
-    it("emits the canonical RFC 6749 §4.1.1 query", () => {
+    it("emits the canonical RFC 6749 §4.1.1 query plus RFC 7636 PKCE", () => {
       const cfg = readUserOAuthConfig();
-      const url = new URL(buildAuthorizationUrl(cfg, "state123", "nonce456"));
+      const url = new URL(
+        buildAuthorizationUrl(cfg, "state123", "nonce456", "chall789"),
+      );
       expect(url.origin + url.pathname).toBe(
         "https://auth.example.com/oauth/authorize",
       );
@@ -66,6 +71,39 @@ describe("user-oauth", () => {
       expect(url.searchParams.get("scope")).toBe("openid");
       expect(url.searchParams.get("state")).toBe("state123");
       expect(url.searchParams.get("nonce")).toBe("nonce456");
+      // PKCE — jk-auth-server requires S256
+      expect(url.searchParams.get("code_challenge")).toBe("chall789");
+      expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    });
+  });
+
+  describe("pkce", () => {
+    it("pkceCodeVerifier produces an RFC 7636 §4.1 unreserved-chars string of >= 43 chars", () => {
+      const v = pkceCodeVerifier();
+      expect(v.length).toBeGreaterThanOrEqual(43);
+      expect(v.length).toBeLessThanOrEqual(128);
+      // base64url charset — no padding, +/= replaced
+      expect(v).toMatch(/^[A-Za-z0-9\-._~]+$/);
+    });
+
+    it("pkceCodeVerifier returns distinct values on repeated calls", () => {
+      expect(pkceCodeVerifier()).not.toBe(pkceCodeVerifier());
+    });
+
+    it("pkceCodeChallenge computes base64url(SHA-256(verifier)) per RFC 7636 §4.2", () => {
+      const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"; // RFC 7636 §4.6 example
+      const expected = crypto
+        .createHash("sha256")
+        .update(verifier)
+        .digest("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      expect(pkceCodeChallenge(verifier)).toBe(expected);
+      // RFC 7636 §4.6 publishes the exact challenge for this verifier
+      expect(pkceCodeChallenge(verifier)).toBe(
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      );
     });
   });
 
@@ -103,7 +141,7 @@ describe("user-oauth", () => {
       );
 
       const cfg = readUserOAuthConfig();
-      const result = await exchangeCode(cfg, "auth-code-xyz");
+      const result = await exchangeCode(cfg, "auth-code-xyz", "verifier-abc");
 
       expect(result.accessToken).toBe(jwt);
       expect(result.expiresIn).toBe(3600);
@@ -120,6 +158,8 @@ describe("user-oauth", () => {
       );
       expect(form.get("client_id")).toBe("holocron-ui-signin");
       expect(form.get("client_secret")).toBe("s3cret");
+      // PKCE verifier returned on token exchange
+      expect(form.get("code_verifier")).toBe("verifier-abc");
     });
 
     it("returns undefined subject when access_token isn't a JWT", async () => {
@@ -133,7 +173,7 @@ describe("user-oauth", () => {
         ),
       );
       const cfg = readUserOAuthConfig();
-      const result = await exchangeCode(cfg, "code");
+      const result = await exchangeCode(cfg, "code", "verifier");
       expect(result.subject).toBeUndefined();
     });
 
@@ -148,9 +188,9 @@ describe("user-oauth", () => {
         ),
       );
       const cfg = readUserOAuthConfig();
-      await expect(exchangeCode(cfg, "stale-code")).rejects.toThrow(
-        /invalid_grant/,
-      );
+      await expect(
+        exchangeCode(cfg, "stale-code", "verifier"),
+      ).rejects.toThrow(/invalid_grant/);
     });
 
     it("rejects a 200 response missing access_token", async () => {
@@ -161,7 +201,9 @@ describe("user-oauth", () => {
         }),
       );
       const cfg = readUserOAuthConfig();
-      await expect(exchangeCode(cfg, "code")).rejects.toThrow(/access_token/);
+      await expect(
+        exchangeCode(cfg, "code", "verifier"),
+      ).rejects.toThrow(/access_token/);
     });
   });
 });
