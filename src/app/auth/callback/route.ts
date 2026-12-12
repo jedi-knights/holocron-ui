@@ -1,0 +1,97 @@
+import { NextRequest, NextResponse, connection } from "next/server";
+import { SESSION_COOKIE, signSession } from "@/lib/session";
+import { exchangeCode, readUserOAuthConfig } from "@/lib/user-oauth";
+import { STATE_COOKIE } from "../login/route";
+
+/**
+ * OAuth 2.0 authorization_code callback.
+ *
+ * Validates state against the cookie set by /auth/login, exchanges
+ * the code for an access token (server-side only — the secret never
+ * travels to the browser), extracts the `sub` claim, and sets the
+ * HMAC-signed session cookie. Redirects to the preserved returnTo
+ * path on success, to /?error=... on any validation failure.
+ */
+
+function badRequest(message: string): NextResponse {
+  const url = new URL("/", "http://placeholder/");
+  url.searchParams.set("auth_error", message);
+  // NextResponse.redirect requires an absolute URL; the redirect
+  // middleware rewrites the host to the actual request origin.
+  const res = NextResponse.redirect(url.pathname + url.search, {
+    status: 302,
+  });
+  res.cookies.delete(STATE_COOKIE);
+  return res;
+}
+
+export async function GET(req: NextRequest): Promise<NextResponse> {
+  // Request-time only: reads code/state from query, consumes the
+  // state cookie, calls the issuer, sets the session cookie.
+  await connection();
+
+  const code = req.nextUrl.searchParams.get("code");
+  const presentedState = req.nextUrl.searchParams.get("state");
+  const oauthError = req.nextUrl.searchParams.get("error");
+
+  if (oauthError) {
+    return badRequest(oauthError);
+  }
+  if (!code) {
+    return badRequest("missing_code");
+  }
+  if (!presentedState) {
+    return badRequest("missing_state");
+  }
+
+  const stateCookie = req.cookies.get(STATE_COOKIE)?.value;
+  if (!stateCookie) {
+    return badRequest("state_cookie_missing");
+  }
+  const [expectedState, , returnToEncoded] = stateCookie.split("|");
+  if (!expectedState || expectedState !== presentedState) {
+    return badRequest("state_mismatch");
+  }
+  const returnTo = returnToEncoded ? decodeURIComponent(returnToEncoded) : "/";
+
+  let subject: string | undefined;
+  let expiresIn: number;
+  try {
+    const cfg = readUserOAuthConfig();
+    const result = await exchangeCode(cfg, code, req.signal);
+    subject = result.subject;
+    expiresIn = result.expiresIn;
+  } catch (err) {
+    console.error("auth/callback: token exchange failed", err);
+    return badRequest("token_exchange_failed");
+  }
+
+  // Issue the session cookie. The cookie TTL mirrors the issuer's
+  // reported expires_in so the UI reconciles with the token
+  // lifetime; expired cookie → middleware bounces through /auth/login
+  // again (silent if auth-server's own session is still valid).
+  const now = Math.floor(Date.now() / 1000);
+  const session = await signSession({
+    sub: subject ?? "unknown",
+    iat: now,
+    exp: now + expiresIn,
+  });
+
+  const target = returnTo.startsWith("/") && !returnTo.startsWith("//")
+    ? returnTo
+    : "/";
+  const res = NextResponse.redirect(new URL(target, req.url));
+  res.cookies.set({
+    name: SESSION_COOKIE,
+    value: session,
+    httpOnly: true,
+    secure: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: expiresIn,
+  });
+  // One-use state cookie — clear now so a second callback with the
+  // same state is rejected.
+  res.cookies.delete(STATE_COOKIE);
+  return res;
+}
