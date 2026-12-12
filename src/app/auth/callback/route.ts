@@ -48,9 +48,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!stateCookie) {
     return badRequest("state_cookie_missing");
   }
-  const [expectedState, , returnToEncoded] = stateCookie.split("|");
+  const [expectedState, , returnToEncoded, codeVerifier] = stateCookie.split("|");
   if (!expectedState || expectedState !== presentedState) {
     return badRequest("state_mismatch");
+  }
+  if (!codeVerifier) {
+    return badRequest("code_verifier_missing");
   }
   const returnTo = returnToEncoded ? decodeURIComponent(returnToEncoded) : "/";
 
@@ -58,7 +61,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   let expiresIn: number;
   try {
     const cfg = readUserOAuthConfig();
-    const result = await exchangeCode(cfg, code, req.signal);
+    const result = await exchangeCode(cfg, code, codeVerifier, req.signal);
     subject = result.subject;
     expiresIn = result.expiresIn;
   } catch (err) {
