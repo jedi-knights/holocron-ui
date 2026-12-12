@@ -17,6 +17,11 @@ FROM node:22-alpine AS build
 WORKDIR /app
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 ENV NEXT_TELEMETRY_DISABLED=1
+# NEXT_BASE_PATH is baked into the standalone bundle at `pnpm build`.
+# Pass via `fly deploy --build-arg NEXT_BASE_PATH=/holocron` or set
+# [build.args] in fly.toml; unset keeps the root-mounted dev shape.
+ARG NEXT_BASE_PATH=""
+ENV NEXT_BASE_PATH=$NEXT_BASE_PATH
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN corepack enable && pnpm build

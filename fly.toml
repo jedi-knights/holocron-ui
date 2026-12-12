@@ -20,6 +20,11 @@ kill_timeout   = "30s"
 
 [build]
   dockerfile = "Dockerfile"
+  [build.args]
+    # Baked into the Next.js standalone bundle at build time so the
+    # UI emits /holocron-prefixed URLs. Must match the gateway's
+    # /holocron route in jedi-knights/api-gateway's gateway.yaml.
+    NEXT_BASE_PATH = "/holocron"
 
 [env]
   # Bind IPv6 so the Next.js server is reachable over 6PN and
