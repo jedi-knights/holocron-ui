@@ -3,6 +3,12 @@ import { redirect } from "next/navigation";
 import { SESSION_COOKIE, verifySession } from "@/lib/session";
 import OverviewPage from "./OverviewPage.client";
 
+// Force request-time rendering. Without this Next.js prerenders the
+// page at build time (when HOLOCRON_UI_AUTH_AUTHORIZATION_URL is
+// unset in the build env) and caches the authenticated-looking shell;
+// runtime env reads here never fire for a cached response.
+export const dynamic = "force-dynamic";
+
 /**
  * Server shell for the index page.
  *
