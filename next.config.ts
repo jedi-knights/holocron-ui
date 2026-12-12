@@ -13,8 +13,17 @@ const nextConfig: NextConfig = {
   // full install. Without this the runtime stage would need the whole
   // dependency tree copied in.
   output: "standalone",
-  cacheComponents: true,
-  partialPrefetching: true,
+  // cacheComponents (partial prerendering) splits routes into a
+  // static shell + dynamic streams. The static shell is served before
+  // middleware runs on top-level navigations, which left /holocron
+  // reachable anonymously under the sign-in flow — unauth'd users
+  // saw an empty dashboard shell even though /api/broker/* is gated.
+  // The dashboard is entirely live broker state, with no routes that
+  // genuinely benefit from being partially prerendered, so turning
+  // the feature off is the clean fix rather than fighting PPR's
+  // cache ordering.
+  // cacheComponents: true,
+  // partialPrefetching: true,
   turbopack: {
     rules: {
       "*.css": {
