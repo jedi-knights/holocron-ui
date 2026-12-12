@@ -28,6 +28,16 @@ const PUBLIC_ASSET_PATTERNS = [
 export async function middleware(req: NextRequest): Promise<NextResponse> {
   const { pathname } = req.nextUrl;
 
+  // Feature gate: when the sign-in flow isn't configured (no issuer
+  // URL set), pass every request through transparently. Covers two
+  // cases without breakage: local dev that hasn't set env, and the
+  // private fly-proxy deployment that doesn't need browser auth.
+  // The moment HOLOCRON_UI_AUTH_AUTHORIZATION_URL is set, enforcement
+  // flips on for every route not in the allowlist below.
+  if (!process.env.HOLOCRON_UI_AUTH_AUTHORIZATION_URL) {
+    return NextResponse.next();
+  }
+
   if (AUTH_PATHS.includes(pathname)) {
     return NextResponse.next();
   }
