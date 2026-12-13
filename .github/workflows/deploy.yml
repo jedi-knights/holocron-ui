@@ -1,0 +1,39 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+  # Manual redeploy (e.g. a failed run is too old for GitHub to re-run).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy per ref at a time; let an in-flight deploy finish rather
+# than cancel it mid-rollout and leave the app with a mix of old and
+# new machines.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Fly.io
+    # workflow_dispatch can be started from any branch; only main may
+    # reach production.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Fly's Depot builder has stalled past an hour on bad days; cap
+    # well above typical (~2 min) but far below GitHub's 6h default.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Deploy
+        run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
