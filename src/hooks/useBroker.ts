@@ -3,6 +3,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { EventKind, Health } from "@/lib/types";
 
+// basePath is mirrored into NEXT_PUBLIC_BASE_PATH in next.config.ts so
+// it lands in the client bundle. Next.js prefixes Link and asset URLs
+// but not raw fetch() / EventSource targets, so every network call the
+// UI makes from the browser prepends this explicitly.
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+
 /**
  * Subscribes to the broker's event stream, shared by every consumer on
  * the page.
@@ -45,7 +51,7 @@ async function loadCapabilities(): Promise<void> {
   const ctl = new AbortController();
   capabilitiesInFlight = ctl;
   try {
-    const res = await fetch("/api/broker/health", {
+    const res = await fetch(`${BASE_PATH}/api/broker/health`, {
       signal: ctl.signal,
       cache: "no-store",
     });
@@ -109,7 +115,7 @@ function syncSource() {
   if (typeof window === "undefined") return;
   const hasEvents = capabilities !== null && capabilities.has("events");
   if (hasEvents && !source) {
-    source = new EventSource("/api/events");
+    source = new EventSource(`${BASE_PATH}/api/events`);
     source.onopen = () => setConnected(true);
     source.onerror = () => setConnected(false);
     // The proxy answers 200 even when the broker's own stream is down, so
@@ -216,7 +222,7 @@ export function useLive<T>(
     const ctl = new AbortController();
     inFlight.current = ctl;
     try {
-      const res = await fetch(path, { signal: ctl.signal, cache: "no-store" });
+      const res = await fetch(`${BASE_PATH}${path}`, { signal: ctl.signal, cache: "no-store" });
       const body = await res.json();
       if (ctl.signal.aborted) return;
       if (!res.ok) {

@@ -8,6 +8,14 @@ const nextConfig: NextConfig = {
   // unset value yields the historical root-mounted behavior for
   // local-dev and fly-proxy access.
   basePath: process.env.NEXT_BASE_PATH ?? "",
+  // Mirror basePath into a NEXT_PUBLIC_ var so client bundles can
+  // prepend it to raw fetch() / EventSource URLs. Next's basePath
+  // rewrites Link and asset URLs automatically but does not touch
+  // anything the app hands to fetch() or `new EventSource(...)` —
+  // those resolve against the page's origin and bypass the prefix.
+  env: {
+    NEXT_PUBLIC_BASE_PATH: process.env.NEXT_BASE_PATH ?? "",
+  },
   // Emit a self-contained server bundle with only the node_modules it
   // actually reaches, so the container image does not have to carry a
   // full install. Without this the runtime stage would need the whole
