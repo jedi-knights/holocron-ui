@@ -5,30 +5,30 @@ import type { NextRequest } from "next/server";
  * Builds a URL that targets an in-app path on the public origin the
  * user's browser actually sees.
  *
- * Three signals that `req.url` / `req.nextUrl` alone get wrong when
- * Next.js runs behind Fly + jk-api-gateway, and what we do about each:
+ * Public-origin sources, in priority order:
  *
- * 1. **Host.** The server binds on `[::]:3000`, so `req.url` carries
- *    `http://[::]:3000/...`. We read `x-forwarded-host` (set by Fly's
- *    edge, preserved by jk-api-gateway) and overwrite hostname+port on
- *    the cloned URL. Port is set separately — assigning only `url.host`
- *    leaves the original `:3000` in place.
+ * 1. `HOLOCRON_UI_PUBLIC_ORIGIN` env var (recommended for every
+ *    non-local deploy, e.g. `https://jedi-knights.tech`). When set,
+ *    host and protocol both come from it — side-steps every
+ *    proxy-header guessing game.
  *
- * 2. **Protocol.** jk-api-gateway forwards `x-forwarded-host` but does
- *    NOT forward `x-forwarded-proto`, so the cloned URL's protocol is
- *    `http:` from the internal hop even though the user is on HTTPS.
- *    Rather than emit `http://jedi-knights.tech/...` and rely on the
- *    gateway's `force_https` redirect to rescue it, we default to
- *    `https:` whenever a forwarded host IS present (indicates a proxy
- *    terminated TLS upstream). An explicit `x-forwarded-proto` still
- *    wins if the proxy chain ever starts sending it.
+ * 2. `x-forwarded-host` + `x-forwarded-proto`. jk-api-gateway forwards
+ *    the host header but its `x-forwarded-proto` reflects the internal
+ *    hop (`http`) rather than the user-facing scheme. We treat a
+ *    forwarded host as proof that TLS was terminated upstream and
+ *    default to `https:` regardless of what the proto header says;
+ *    the only `http` proto we honor is one that arrives with NO
+ *    forwarded host (local-dev http-proxy scenario).
  *
- * 3. **basePath.** Route Handlers (unlike middleware) do NOT re-prepend
- *    `basePath` when you set `url.pathname = "/"`. For a build with
- *    `basePath=/holocron`, a redirect to pathname `/` would emit
- *    `Location: /` — which on the apex site is the Hugo marketing page,
- *    not the dashboard. We read `NEXT_BASE_PATH` (the build arg this
- *    repo sets in `next.config.ts`) and prepend it manually.
+ * 3. `req.nextUrl` as it came in. Last resort — local dev where
+ *    Next.js binds directly to localhost.
+ *
+ * basePath handling is independent of the origin. Route Handlers do
+ * NOT re-prepend `basePath` when you set `url.pathname = "/"`. We read
+ * `NEXT_PUBLIC_BASE_PATH` (which `next.config.ts` inlines into the
+ * server bundle at build time via its `env:` block — unlike
+ * `NEXT_BASE_PATH` itself, which lives in the Docker build stage only
+ * and reads as undefined at runtime) and prepend manually.
  */
 export function publicUrl(
   req: NextRequest,
@@ -36,21 +36,31 @@ export function publicUrl(
   search: string = "",
 ): URL {
   const url = req.nextUrl.clone();
-  const basePath = process.env.NEXT_BASE_PATH ?? "";
+  const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
   url.pathname = prefixBasePath(basePath, pathname);
   url.search = search;
 
-  const proto = firstHeader(req, "x-forwarded-proto");
-  const host = firstHeader(req, "x-forwarded-host");
-  if (proto) {
-    url.protocol = proto.endsWith(":") ? proto : `${proto}:`;
-  } else if (host) {
-    // No explicit x-forwarded-proto (jk-api-gateway's current shape),
-    // but a forwarded host means we're behind a proxy that terminates
-    // TLS; default public scheme to https to avoid a http→https hop.
-    url.protocol = "https:";
+  const explicit = process.env.HOLOCRON_UI_PUBLIC_ORIGIN;
+  if (explicit) {
+    try {
+      const origin = new URL(explicit);
+      url.protocol = origin.protocol;
+      url.hostname = origin.hostname;
+      url.port = origin.port;
+      return url;
+    } catch {
+      // Malformed env value — fall through to header-based detection.
+    }
   }
+
+  const host = firstHeader(req, "x-forwarded-host");
+  const proto = firstHeader(req, "x-forwarded-proto");
   if (host) {
+    // Forwarded host => behind a proxy that terminated TLS => https.
+    // The proto header can lie here (jk-api-gateway sends `http`
+    // reflecting the internal hop), so it is intentionally ignored
+    // when a forwarded host is present.
+    url.protocol = "https:";
     const colon = host.indexOf(":");
     if (colon >= 0) {
       url.hostname = host.slice(0, colon);
@@ -59,6 +69,10 @@ export function publicUrl(
       url.hostname = host;
       url.port = "";
     }
+  } else if (proto) {
+    // No forwarded host but a proto was sent (unusual local-dev proxy
+    // shape) — honor it verbatim.
+    url.protocol = proto.endsWith(":") ? proto : `${proto}:`;
   }
 
   return url;
@@ -67,13 +81,11 @@ export function publicUrl(
 function prefixBasePath(basePath: string, pathname: string): string {
   if (!basePath) return pathname;
   if (pathname.startsWith(`${basePath}/`) || pathname === basePath) {
-    // Already prefixed — do not double-prepend.
     return pathname;
   }
   if (!pathname.startsWith("/")) {
     return pathname;
   }
-  // "/" under basePath "/holocron" becomes "/holocron/", not "/holocron".
   if (pathname === "/") return `${basePath}/`;
   return `${basePath}${pathname}`;
 }
