@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse, connection } from "next/server";
 import { SESSION_COOKIE } from "@/lib/session";
+import { publicUrl } from "@/lib/public-url";
 
 /**
  * Clears the session cookie and redirects to /. Middleware then
@@ -14,7 +15,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   // Request-time: clears cookies on the response.
   await connection();
 
-  const res = NextResponse.redirect(new URL("/", req.url));
+  const res = NextResponse.redirect(publicUrl(req, "/"));
   res.cookies.delete(SESSION_COOKIE);
   return res;
 }

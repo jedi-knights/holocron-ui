@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse, connection } from "next/server";
 import { SESSION_COOKIE, signSession } from "@/lib/session";
+import { publicUrl } from "@/lib/public-url";
 import { exchangeCode, readUserOAuthConfig } from "@/lib/user-oauth";
 import { STATE_COOKIE } from "../login/route";
 
@@ -14,7 +15,7 @@ import { STATE_COOKIE } from "../login/route";
  */
 
 function badRequest(req: NextRequest, message: string): NextResponse {
-  const url = new URL("/", req.url);
+  const url = publicUrl(req, "/");
   url.searchParams.set("auth_error", message);
   const res = NextResponse.redirect(url, { status: 302 });
   res.cookies.delete(STATE_COOKIE);
@@ -79,7 +80,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const target = returnTo.startsWith("/") && !returnTo.startsWith("//")
     ? returnTo
     : "/";
-  const res = NextResponse.redirect(new URL(target, req.url));
+  const qIdx = target.indexOf("?");
+  const targetPath = qIdx >= 0 ? target.slice(0, qIdx) : target;
+  const targetSearch = qIdx >= 0 ? target.slice(qIdx) : "";
+  const res = NextResponse.redirect(publicUrl(req, targetPath, targetSearch));
   res.cookies.set({
     name: SESSION_COOKIE,
     value: session,
