@@ -13,14 +13,10 @@ import { STATE_COOKIE } from "../login/route";
  * path on success, to /?error=... on any validation failure.
  */
 
-function badRequest(message: string): NextResponse {
-  const url = new URL("/", "http://placeholder/");
+function badRequest(req: NextRequest, message: string): NextResponse {
+  const url = new URL("/", req.url);
   url.searchParams.set("auth_error", message);
-  // NextResponse.redirect requires an absolute URL; the redirect
-  // middleware rewrites the host to the actual request origin.
-  const res = NextResponse.redirect(url.pathname + url.search, {
-    status: 302,
-  });
+  const res = NextResponse.redirect(url, { status: 302 });
   res.cookies.delete(STATE_COOKIE);
   return res;
 }
@@ -35,25 +31,25 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   const oauthError = req.nextUrl.searchParams.get("error");
 
   if (oauthError) {
-    return badRequest(oauthError);
+    return badRequest(req, oauthError);
   }
   if (!code) {
-    return badRequest("missing_code");
+    return badRequest(req, "missing_code");
   }
   if (!presentedState) {
-    return badRequest("missing_state");
+    return badRequest(req, "missing_state");
   }
 
   const stateCookie = req.cookies.get(STATE_COOKIE)?.value;
   if (!stateCookie) {
-    return badRequest("state_cookie_missing");
+    return badRequest(req, "state_cookie_missing");
   }
   const [expectedState, , returnToEncoded, codeVerifier] = stateCookie.split("|");
   if (!expectedState || expectedState !== presentedState) {
-    return badRequest("state_mismatch");
+    return badRequest(req, "state_mismatch");
   }
   if (!codeVerifier) {
-    return badRequest("code_verifier_missing");
+    return badRequest(req, "code_verifier_missing");
   }
   const returnTo = returnToEncoded ? decodeURIComponent(returnToEncoded) : "/";
 
@@ -66,7 +62,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     expiresIn = result.expiresIn;
   } catch (err) {
     console.error("auth/callback: token exchange failed", err);
-    return badRequest("token_exchange_failed");
+    return badRequest(req, "token_exchange_failed");
   }
 
   // Issue the session cookie. The cookie TTL mirrors the issuer's
