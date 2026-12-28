@@ -2,27 +2,33 @@ import "server-only";
 import type { NextRequest } from "next/server";
 
 /**
- * Builds a NextURL that targets an in-app path on the public origin
- * the user's browser actually sees.
+ * Builds a URL that targets an in-app path on the public origin the
+ * user's browser actually sees.
  *
- * Why not just `new URL(path, req.url)` or `req.nextUrl.clone()`? When
- * Next.js listens on `[::]:3000` behind a reverse proxy (as holocron-ui
- * does on Fly — `HOSTNAME=::`, `PORT=3000`, reached via jk-api-gateway
- * at `https://jedi-knights.tech/holocron/...`), `req.url` and
- * `req.nextUrl.origin` carry the internal bind address `http://[::]:3000`.
- * Serializing that into a Location header produces a URL the browser
- * cannot reach and renders as "This site can't be reached."
+ * Three signals that `req.url` / `req.nextUrl` alone get wrong when
+ * Next.js runs behind Fly + jk-api-gateway, and what we do about each:
  *
- * Fly's edge and jk-api-gateway set `x-forwarded-proto` and
- * `x-forwarded-host` when proxying, so we anchor the redirect on those
- * when present and fall back to the parsed URL's origin only for the
- * local-dev / no-proxy case.
+ * 1. **Host.** The server binds on `[::]:3000`, so `req.url` carries
+ *    `http://[::]:3000/...`. We read `x-forwarded-host` (set by Fly's
+ *    edge, preserved by jk-api-gateway) and overwrite hostname+port on
+ *    the cloned URL. Port is set separately — assigning only `url.host`
+ *    leaves the original `:3000` in place.
  *
- * We return a cloned `NextURL` (not a plain `URL`) so Next.js continues
- * to prepend `basePath` automatically when the response is serialized —
- * `basePath=/holocron` means a redirect to pathname `/` emits a
- * Location of `/holocron/`, not bare `/` (which would land on the
- * apex site, not the dashboard).
+ * 2. **Protocol.** jk-api-gateway forwards `x-forwarded-host` but does
+ *    NOT forward `x-forwarded-proto`, so the cloned URL's protocol is
+ *    `http:` from the internal hop even though the user is on HTTPS.
+ *    Rather than emit `http://jedi-knights.tech/...` and rely on the
+ *    gateway's `force_https` redirect to rescue it, we default to
+ *    `https:` whenever a forwarded host IS present (indicates a proxy
+ *    terminated TLS upstream). An explicit `x-forwarded-proto` still
+ *    wins if the proxy chain ever starts sending it.
+ *
+ * 3. **basePath.** Route Handlers (unlike middleware) do NOT re-prepend
+ *    `basePath` when you set `url.pathname = "/"`. For a build with
+ *    `basePath=/holocron`, a redirect to pathname `/` would emit
+ *    `Location: /` — which on the apex site is the Hugo marketing page,
+ *    not the dashboard. We read `NEXT_BASE_PATH` (the build arg this
+ *    repo sets in `next.config.ts`) and prepend it manually.
  */
 export function publicUrl(
   req: NextRequest,
@@ -30,17 +36,21 @@ export function publicUrl(
   search: string = "",
 ): URL {
   const url = req.nextUrl.clone();
-  url.pathname = pathname;
+  const basePath = process.env.NEXT_BASE_PATH ?? "";
+  url.pathname = prefixBasePath(basePath, pathname);
   url.search = search;
 
   const proto = firstHeader(req, "x-forwarded-proto");
   const host = firstHeader(req, "x-forwarded-host");
-  if (proto) url.protocol = proto.endsWith(":") ? proto : `${proto}:`;
+  if (proto) {
+    url.protocol = proto.endsWith(":") ? proto : `${proto}:`;
+  } else if (host) {
+    // No explicit x-forwarded-proto (jk-api-gateway's current shape),
+    // but a forwarded host means we're behind a proxy that terminates
+    // TLS; default public scheme to https to avoid a http→https hop.
+    url.protocol = "https:";
+  }
   if (host) {
-    // Set hostname and port independently — assigning `url.host` alone
-    // leaves the original socket port in place (e.g. `host =
-    // "jedi-knights.tech"` on a URL bound to `:3000` keeps `host` as
-    // `jedi-knights.tech:3000`, which breaks the Location header).
     const colon = host.indexOf(":");
     if (colon >= 0) {
       url.hostname = host.slice(0, colon);
@@ -52,6 +62,20 @@ export function publicUrl(
   }
 
   return url;
+}
+
+function prefixBasePath(basePath: string, pathname: string): string {
+  if (!basePath) return pathname;
+  if (pathname.startsWith(`${basePath}/`) || pathname === basePath) {
+    // Already prefixed — do not double-prepend.
+    return pathname;
+  }
+  if (!pathname.startsWith("/")) {
+    return pathname;
+  }
+  // "/" under basePath "/holocron" becomes "/holocron/", not "/holocron".
+  if (pathname === "/") return `${basePath}/`;
+  return `${basePath}${pathname}`;
 }
 
 function firstHeader(req: NextRequest, name: string): string | undefined {

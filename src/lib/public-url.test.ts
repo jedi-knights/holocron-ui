@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { publicUrl } from "./public-url";
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 /**
  * Regression: when Next.js binds to [::]:3000 behind a reverse proxy,
@@ -68,5 +72,68 @@ describe("publicUrl", () => {
     });
     const url = publicUrl(req, "/");
     expect(url.host).toBe("localhost:3000");
+  });
+
+  it("defaults to https when a forwarded host is present without proto", () => {
+    // jk-api-gateway forwards x-forwarded-host but not x-forwarded-proto,
+    // so the proxied request arrives on an http internal hop even though
+    // the user's browser is on HTTPS. A host alone is a proxy signal —
+    // default scheme to https to avoid an http→https rescue by the
+    // gateway's force_https.
+    const req = new NextRequest("http://[::]:3000/auth/callback", {
+      headers: {
+        "x-forwarded-host": "jedi-knights.tech",
+      },
+    });
+    const url = publicUrl(req, "/");
+    expect(url.protocol).toBe("https:");
+    expect(url.host).toBe("jedi-knights.tech");
+  });
+
+  it("keeps the request protocol when no forwarded host (local dev)", () => {
+    // Without a forwarded host we assume no proxy — honor whatever the
+    // request came in on so `pnpm dev` on http://localhost:3000 stays http.
+    const req = new NextRequest("http://localhost:3000/auth/callback");
+    const url = publicUrl(req, "/");
+    expect(url.protocol).toBe("http:");
+  });
+
+  it("prepends NEXT_BASE_PATH to in-app paths", () => {
+    // Route Handlers do not auto-prepend basePath on `url.pathname = "/"`
+    // the way middleware does, so a redirect to "/" without this would
+    // emit Location: / and land on the apex Hugo site instead of the
+    // dashboard at /holocron/.
+    vi.stubEnv("NEXT_BASE_PATH", "/holocron");
+    const req = new NextRequest("http://[::]:3000/auth/callback", {
+      headers: { "x-forwarded-host": "jedi-knights.tech" },
+    });
+    const url = publicUrl(req, "/", "?auth_error=state_cookie_missing");
+    expect(url.pathname).toBe("/holocron/");
+    expect(url.search).toBe("?auth_error=state_cookie_missing");
+  });
+
+  it("prepends basePath to deeper paths too", () => {
+    vi.stubEnv("NEXT_BASE_PATH", "/holocron");
+    const req = new NextRequest("http://[::]:3000/auth/callback");
+    const url = publicUrl(req, "/streams/orders");
+    expect(url.pathname).toBe("/holocron/streams/orders");
+  });
+
+  it("does not double-prepend an already-prefixed path", () => {
+    // A caller that happens to pass "/holocron/foo" (e.g. a returnTo
+    // that was stored with basePath included) must not become
+    // "/holocron/holocron/foo".
+    vi.stubEnv("NEXT_BASE_PATH", "/holocron");
+    const req = new NextRequest("http://[::]:3000/auth/callback");
+    expect(publicUrl(req, "/holocron/foo").pathname).toBe("/holocron/foo");
+    expect(publicUrl(req, "/holocron").pathname).toBe("/holocron");
+  });
+
+  it("leaves pathname alone when NEXT_BASE_PATH is unset", () => {
+    // Local dev / root-mounted deploys must not grow a phantom prefix.
+    vi.stubEnv("NEXT_BASE_PATH", "");
+    const req = new NextRequest("http://localhost:3000/auth/callback");
+    expect(publicUrl(req, "/").pathname).toBe("/");
+    expect(publicUrl(req, "/foo").pathname).toBe("/foo");
   });
 });
